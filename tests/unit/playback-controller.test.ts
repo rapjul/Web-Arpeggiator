@@ -13,9 +13,14 @@ const controllers: Array<ReturnType<typeof createPlaybackController>> = [];
  * @returns {object} Fixture utilities and mocks.
  */
 function createFixture(
-    options: { hasButton?: boolean; hasRecorder?: boolean; isRecording?: boolean } = {},
+    options: {
+        hasButton?: boolean;
+        hasRecorder?: boolean;
+        isRecording?: boolean;
+        canStartPlayback?: () => boolean;
+    } = {},
 ) {
-    const { hasButton = true, hasRecorder = true, isRecording = false } = options;
+    const { hasButton = true, hasRecorder = true, isRecording = false, canStartPlayback } = options;
     let contextState = "running";
     let rawContext: EventTarget | null = new EventTarget();
     const transport = { position: 120, start: vi.fn(), stop: vi.fn() };
@@ -51,6 +56,7 @@ function createFixture(
         prepareForPlayback,
         createOrUpdatePattern,
         clearNoteStep,
+        canStartPlayback,
         onPlaybackStart,
         onPlaybackStop,
     });
@@ -453,5 +459,108 @@ describe("playback controller", () => {
         startAudio.mockResolvedValueOnce(undefined);
         await expect(controller.start()).resolves.toBeUndefined();
         expect(transport.start).toHaveBeenCalledWith(undefined, 0);
+    });
+
+    it("tracks isStarting state across the lifecycle of transport start", async () => {
+        const fixture = createFixture();
+        const { controller, startAudio } = fixture;
+
+        let resolveStartAudio: () => void = () => {};
+        startAudio.mockImplementation(
+            () =>
+                new Promise<void>((resolve) => {
+                    resolveStartAudio = resolve;
+                }),
+        );
+
+        expect(controller.isStarting()).toBe(false);
+
+        const startPromise = controller.start();
+        expect(controller.isStarting()).toBe(true);
+
+        resolveStartAudio();
+        await startPromise;
+
+        expect(controller.isStarting()).toBe(false);
+    });
+
+    it("aborts playback startup when canStartPlayback returns false after audio activation", async () => {
+        let canStart = true;
+        const fixture = createFixture({
+            canStartPlayback: () => canStart,
+        });
+        const { controller, createOrUpdatePattern, pattern, startAudio, transport } = fixture;
+
+        let resolveStartAudio: () => void = () => {};
+        startAudio.mockImplementation(
+            () =>
+                new Promise<void>((resolve) => {
+                    resolveStartAudio = resolve;
+                }),
+        );
+
+        const startPromise = controller.start();
+        expect(controller.isStarting()).toBe(true);
+
+        // Modal opens during audio activation
+        canStart = false;
+        resolveStartAudio();
+        await startPromise;
+
+        expect(controller.isStarting()).toBe(false);
+        expect(fixture.state.isPlaying).toBe(false);
+        expect(createOrUpdatePattern).not.toHaveBeenCalled();
+        expect(pattern.start).not.toHaveBeenCalled();
+        expect(transport.start).not.toHaveBeenCalled();
+    });
+
+    it("aborts playback startup when canStartPlayback returns false after recorder capture readiness", async () => {
+        let canStart = true;
+        let resolveCaptureReady: () => void = () => {};
+        const slowRecorder = {
+            isRecording: false,
+            isStarting: true,
+            awaitCaptureReady: vi.fn(
+                () =>
+                    new Promise<void>((resolve) => {
+                        resolveCaptureReady = resolve;
+                    }),
+            ),
+            initRecorder: vi.fn(async () => {}),
+        };
+
+        const fixture = createFixture({
+            canStartPlayback: () => canStart,
+        });
+        const controller = createPlaybackController({
+            dom: { playStopButton: fixture.playStopButton },
+            state: fixture.state,
+            getTone: () => ({
+                getContext: () => ({ state: "running", rawContext: fixture.rawContext }),
+                getTransport: () => fixture.transport,
+            }),
+            getPattern: () => fixture.pattern,
+            getRecorderManager: () => slowRecorder,
+            getVisualizer: () => fixture.visualizer,
+            startAudio: fixture.startAudio,
+            prepareForPlayback: fixture.prepareForPlayback,
+            createOrUpdatePattern: fixture.createOrUpdatePattern,
+            clearNoteStep: fixture.clearNoteStep,
+            canStartPlayback: () => canStart,
+        });
+        controllers.push(controller);
+
+        const startPromise = controller.start();
+        expect(controller.isStarting()).toBe(true);
+
+        // Modal opens while recorder capture was being initialized
+        canStart = false;
+        resolveCaptureReady();
+        await startPromise;
+
+        expect(controller.isStarting()).toBe(false);
+        expect(fixture.state.isPlaying).toBe(false);
+        expect(fixture.createOrUpdatePattern).not.toHaveBeenCalled();
+        expect(fixture.transport.start).not.toHaveBeenCalled();
     });
 });

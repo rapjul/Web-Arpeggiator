@@ -10,6 +10,7 @@
 import { downloadBlob } from "@core/audio-utils.js";
 import {
     DEFAULT_SETTINGS,
+    SETTINGS_SCHEMA_VERSION,
     UnsupportedSettingsVersionError,
     mergeSettings,
 } from "@core/settings-contract.js";
@@ -176,6 +177,14 @@ export function createPresetWorkflowController(dependencies) {
             if (!fileReaderTarget || typeof fileReaderTarget.result !== "string") return;
             try {
                 const settings = JSON.parse(fileReaderTarget.result);
+                const isFutureVersion = Boolean(
+                    settings &&
+                        typeof settings === "object" &&
+                        typeof settings.settingsVersion === "number" &&
+                        Number.isInteger(settings.settingsVersion) &&
+                        settings.settingsVersion > SETTINGS_SCHEMA_VERSION,
+                );
+                if (!isFutureVersion && isAnotherModalOpen?.()) return;
                 const result = applySettingsWithHistory(settings);
                 if (result.ok) {
                     void saveImportedPreset(getAllSettings(), file);

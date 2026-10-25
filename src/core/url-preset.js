@@ -284,7 +284,7 @@ export function hasPresetUrlParams(searchParams) {
         const params =
             typeof searchParams === "string" ? new URLSearchParams(searchParams) : searchParams;
         if (!params) return false;
-        return parsePresetFromUrlParams(params, /** @type {any} */ ({})) !== null;
+        return parsePresetFromUrlParams(params, {}) !== null;
     } catch {
         return false;
     }

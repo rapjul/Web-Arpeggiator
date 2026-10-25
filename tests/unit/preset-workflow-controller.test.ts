@@ -724,4 +724,42 @@ describe("preset workflow controller", () => {
             "success",
         );
     });
+
+    it("discards late file import results if another modal opened while reader was reading", async () => {
+        let modalOpen = false;
+        const fixture = createFixture({
+            isAnotherModalOpen: () => modalOpen,
+        });
+
+        let triggerLoad: (() => void) | null = null;
+        vi.spyOn(fixture.reader, "readAsText").mockImplementation(() => {
+            triggerLoad = () => {
+                Object.defineProperty(fixture.reader, "result", {
+                    configurable: true,
+                    value: JSON.stringify({ bpm: 155 }),
+                });
+                fixture.reader.dispatchEvent(new Event("load"));
+            };
+        });
+
+        const file = new File(["{}"], "preset.json", { type: "application/json" });
+        Object.defineProperty(fixture.loadPresetInput, "files", {
+            configurable: true,
+            value: [file],
+        });
+        fixture.loadPresetInput.dispatchEvent(new Event("change", { bubbles: true }));
+
+        expect(fixture.controller.isImportPending()).toBe(true);
+
+        // While reader was reading, another modal opened
+        modalOpen = true;
+
+        // FileReader completes
+        triggerLoad?.();
+        expect(fixture.controller.isImportPending()).toBe(false);
+
+        // Settings must NOT have been applied
+        expect(fixture.applySettingsWithHistory).not.toHaveBeenCalled();
+        expect(fixture.showToast).not.toHaveBeenCalledWith("Preset loaded!", "success");
+    });
 });

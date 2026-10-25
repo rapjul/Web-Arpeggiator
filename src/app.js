@@ -454,6 +454,7 @@ function initializeApp() {
             cancelButton: chordConflictCancelButton,
         },
         canOpenDialog: () =>
+            !presetWorkflowController?.isImportPending?.() &&
             !presetWorkflowController?.isBrowserPresetLoadPending?.() &&
             !onboardingController?.isQuickStartOpen?.() &&
             !historyController?.isResetDefaultsDialogOpen?.() &&
@@ -821,7 +822,8 @@ function initializeApp() {
             !presetWorkflowController?.isFuturePresetDialogOpen?.() &&
             !chordConflictDialogController?.isOpen?.() &&
             !historyController?.isResetDefaultsDialogOpen?.() &&
-            !getRecorderManager()?.isStarting,
+            !getRecorderManager()?.isStarting &&
+            !playbackController?.isStarting?.(),
         isAnotherModalOpen: () =>
             Boolean(
                 presetWorkflowController?.isFuturePresetDialogOpen?.() ||
@@ -1058,6 +1060,11 @@ function initializeApp() {
         getVisualizer,
         startAudio,
         prepareForPlayback: () => onboardingController.prepareForPlayback(),
+        canStartPlayback: () =>
+            !onboardingController?.isQuickStartOpen?.() &&
+            !chordConflictDialogController?.isOpen?.() &&
+            !historyController?.isResetDefaultsDialogOpen?.() &&
+            !presetWorkflowController?.isFuturePresetDialogOpen?.(),
         createOrUpdatePattern,
         clearNoteStep: () => {
             isFirstPlaybackStep = true;
@@ -1150,6 +1157,7 @@ function initializeApp() {
             return true;
         },
         canOpenResetDefaultsDialog: () =>
+            !presetWorkflowController?.isImportPending?.() &&
             !presetWorkflowController?.isBrowserPresetLoadPending?.() &&
             !onboardingController?.isQuickStartOpen?.() &&
             !chordConflictDialogController?.isOpen?.() &&
