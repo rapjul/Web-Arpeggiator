@@ -81,6 +81,77 @@ describe("URL Preset Domain Module", () => {
         expect(tryClampFloat(undefined, 0.0, 1.0)).toBeNull();
     });
 
+    test.each([
+        "",
+        " ",
+        "120oops",
+        "1.5",
+        "1e2",
+        "0x78",
+        "NaN",
+        "Infinity",
+        "+Infinity",
+        "-Infinity",
+        "9".repeat(400),
+    ])(
+        "rejects malformed or nonfinite integer input %j",
+        /** @param value - Raw integer parameter that must be rejected. */
+        (value) => {
+            expect(tryClampInt(value, 40, 240)).toBeNull();
+            expect(clampInt(value, 40, 240, 120)).toBe(120);
+            const params = new URLSearchParams({ bpm: value });
+            expect(hasPresetUrlParams(params)).toBe(false);
+            expect(parsePresetFromUrlParams(params, defaultSettings)).toBeNull();
+        },
+    );
+
+    test.each([
+        "",
+        " ",
+        "0.5oops",
+        "1.2.3",
+        "0x10",
+        "NaN",
+        "Infinity",
+        "+Infinity",
+        "-Infinity",
+        "1e309",
+    ])(
+        "rejects malformed or nonfinite decimal input %j",
+        /** @param value - Raw decimal parameter that must be rejected. */
+        (value) => {
+            expect(tryClampFloat(value, 0, 1)).toBeNull();
+            expect(clampFloat(value, 0, 1, 0.5)).toBe(0.5);
+            const params = new URLSearchParams({ swing: value });
+            expect(hasPresetUrlParams(params)).toBe(false);
+            expect(parsePresetFromUrlParams(params, defaultSettings)).toBeNull();
+        },
+    );
+
+    /** Verifies complete finite numbers retain decimal notation, signs, and boundary clamping. */
+    test("accepts complete numeric values and clamps finite values outside bounds", () => {
+        expect(tryClampInt(" +150 ", 40, 240)).toBe(150);
+        expect(tryClampInt("40", 40, 240)).toBe(40);
+        expect(tryClampInt("240", 40, 240)).toBe(240);
+        expect(tryClampInt("-10", 40, 240)).toBe(40);
+        expect(tryClampFloat(" +.5 ", 0, 1)).toBe(0.5);
+        expect(tryClampFloat("1.", 0, 1)).toBe(1);
+        expect(tryClampFloat("1e-1", 0, 1)).toBe(0.1);
+        expect(tryClampFloat("-1e2", 0, 1)).toBe(0);
+        expect(tryClampFloat("1e2", 0, 1)).toBe(1);
+    });
+
+    /** Verifies malformed parameters are ignored while valid parameters still grant URL precedence. */
+    test("applies valid parameters while ignoring malformed numbers in a mixed URL", () => {
+        const params = new URLSearchParams("bpm=120oops&swing=Infinity&synth=fmSynth");
+        const currentSettings = { ...defaultSettings, bpm: 175, swing: 0.25 };
+        expect(hasPresetUrlParams(params)).toBe(true);
+        expect(parsePresetFromUrlParams(params, currentSettings)).toEqual({
+            ...currentSettings,
+            synthType: "fmSynth",
+        });
+    });
+
     test("NOTES_REGEX strictly validates note sequences including bare notes", () => {
         expect(NOTES_REGEX.test("C4 E4 G4")).toBe(true);
         expect(NOTES_REGEX.test("F#3 Bb4 Db5")).toBe(true);

@@ -1,5 +1,42 @@
 import { dismissOnboarding, expect, readPersistedSession, test } from "./fixtures/app";
 
+for (const query of ["bpm=120oops", "swing=Infinity"]) {
+    /**
+     * Verifies invalid URLs preserve saved settings through activation, autosave, and reload.
+     * @param fixtures - Isolated browser fixtures for the saved composition.
+     */
+    test(`preserves the saved composition across malformed URL ${query} and reload`, async ({
+        pwaPage: page,
+    }) => {
+        await dismissOnboarding(page);
+        await page.locator("#bpm").fill("175");
+        await page.locator("#notes").fill("D4 F4 A4");
+        await page.locator("#notes").dispatchEvent("change");
+        await page.locator("#synth-type").selectOption("amSynth");
+        const savedComposition = { bpm: 175, baseNotes: ["D4", "F4", "A4"], synthType: "amSynth" };
+        await expect.poll(() => readPersistedSession(page)).toMatchObject(savedComposition);
+
+        await page.goto(`/index.html?pwa=true&${query}`, { waitUntil: "domcontentloaded" });
+        await expect(page.locator("#bpm")).toHaveValue("175");
+        await expect(page.locator("#notes")).toHaveValue("D4 F4 A4");
+        await expect(page.locator("#synth-type")).toHaveValue("amSynth");
+        await dismissOnboarding(page);
+
+        // Observe an autosave after invalid-URL startup so delayed overwrites cannot escape the test.
+        await page.locator("#bpm").fill("176");
+        await expect
+            .poll(() => readPersistedSession(page))
+            .toMatchObject({ ...savedComposition, bpm: 176 });
+        await page.goto("/index.html?pwa=true", { waitUntil: "domcontentloaded" });
+        await expect(page.locator("#bpm")).toHaveValue("176");
+        await expect(page.locator("#notes")).toHaveValue("D4 F4 A4");
+        await expect(page.locator("#synth-type")).toHaveValue("amSynth");
+        await expect
+            .poll(() => readPersistedSession(page))
+            .toMatchObject({ ...savedComposition, bpm: 176 });
+    });
+}
+
 test("copies a share URL containing the public preset parameters", async ({ pwaPage: page }) => {
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
     await dismissOnboarding(page);

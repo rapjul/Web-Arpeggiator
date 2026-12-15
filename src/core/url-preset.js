@@ -91,7 +91,7 @@ export {
 export const NOTES_REGEX = /^[A-Ga-g][b#]?[0-9]?(\s+[A-Ga-g][b#]?[0-9]?)*$/;
 
 /**
- * Parses and clamps an integer value between minimum and maximum bounds, returning null if invalid.
+ * Validates a complete signed decimal integer and clamps it to the bounds, returning null for malformed or nonfinite values.
  *
  * @param {string|null|undefined} val - Raw string value to parse.
  * @param {number} min - Inclusive minimum value.
@@ -100,13 +100,15 @@ export const NOTES_REGEX = /^[A-Ga-g][b#]?[0-9]?(\s+[A-Ga-g][b#]?[0-9]?)*$/;
  */
 export function tryClampInt(val, min, max) {
     if (val === null || val === undefined) return null;
-    const parsed = parseInt(val, 10);
-    if (Number.isNaN(parsed)) return null;
+    const normalized = val.trim();
+    if (!/^[+-]?\d+$/.test(normalized)) return null;
+    const parsed = Number(normalized);
+    if (!Number.isFinite(parsed)) return null;
     return Math.min(Math.max(parsed, min), max);
 }
 
 /**
- * Parses and clamps a floating-point value between minimum and maximum bounds, returning null if invalid.
+ * Validates a complete decimal value with optional exponent notation and clamps it to the bounds, returning null for malformed or nonfinite values.
  *
  * @param {string|null|undefined} val - Raw string value to parse.
  * @param {number} min - Inclusive minimum value.
@@ -115,8 +117,10 @@ export function tryClampInt(val, min, max) {
  */
 export function tryClampFloat(val, min, max) {
     if (val === null || val === undefined) return null;
-    const parsed = parseFloat(val);
-    if (Number.isNaN(parsed)) return null;
+    const normalized = val.trim();
+    if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(normalized)) return null;
+    const parsed = Number(normalized);
+    if (!Number.isFinite(parsed)) return null;
     return Math.min(Math.max(parsed, min), max);
 }
 

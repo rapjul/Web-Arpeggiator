@@ -344,4 +344,34 @@ describe("Shared Preset URL Lifecycle & State Matrix", () => {
         expect(fixture.currentSettings().bpm).toBe(110);
         expect(fixture.currentSettings().synthType).toBe("fmSynth");
     });
+
+    it.each(["?bpm=120oops", "?swing=Infinity", "?bpm=NaN&swing=-Infinity"])(
+        "restores and preserves saved settings for malformed numeric URL %s",
+        /** @param search - Query containing no valid preset parameters. */
+        async (search) => {
+            vi.useFakeTimers();
+            const fixture = createLifecycleFixture({
+                search,
+                storedSession: { bpm: 175, swing: 0.25, synthType: "amSynth" },
+            });
+            try {
+                expect(fixture.hasUrlPreset).toBe(false);
+                await fixture.workspaceController.restoreLastSession();
+                fixture.presetWorkflowController.loadPresetFromUrl();
+                await vi.advanceTimersByTimeAsync(2500);
+
+                expect(fixture.currentSettings()).toMatchObject({
+                    bpm: 175,
+                    swing: 0.25,
+                    synthType: "amSynth",
+                });
+                expect(fixture.workspaceController.hasUserModifiedSettings()).toBe(false);
+                expect(fixture.store.saveLastSession).not.toHaveBeenCalled();
+            } finally {
+                fixture.workspaceController.destroy();
+                fixture.presetWorkflowController.destroy();
+                vi.useRealTimers();
+            }
+        },
+    );
 });
