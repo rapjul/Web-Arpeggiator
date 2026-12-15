@@ -117,6 +117,7 @@ export function createWorkspaceController(dependencies) {
             settingsHistory.restore(history, getAllSettings());
             const direction = getSelectedPatternDirection();
             setSelectedPatternDirection(direction || "up");
+            onStaticLoopChange();
             onHistoryChange();
         },
     });

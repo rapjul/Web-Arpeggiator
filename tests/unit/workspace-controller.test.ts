@@ -126,7 +126,14 @@ describe("workspace controller", () => {
     });
 
     it("restores persisted history and normalizes an invalid history payload", async () => {
-        const { controller, loadAllSettings, onHistoryChange, settings, store } = createFixture();
+        const {
+            controller,
+            loadAllSettings,
+            onHistoryChange,
+            onStaticLoopChange,
+            settings,
+            store,
+        } = createFixture();
         settings().bpm = 135;
         const history = {
             past: [{ ...settings(), bpm: 120 }],
@@ -141,13 +148,14 @@ describe("workspace controller", () => {
 
         await expect(controller.restoreLastSession()).resolves.toBe(true);
         expect(loadAllSettings).toHaveBeenCalledWith(restored);
+        expect(onStaticLoopChange).toHaveBeenCalledExactlyOnceWith();
         expect(onHistoryChange).toHaveBeenCalled();
         expect(controller.getStatus()).toMatchObject({ canUndo: true });
     });
 
     it("skips restoring session when canRestoreSession guard returns false", async () => {
         const allowRestore = false;
-        const { controller, loadAllSettings, store, settings } = createFixture({
+        const { controller, loadAllSettings, onStaticLoopChange, store, settings } = createFixture({
             canRestoreSession: () => allowRestore,
         });
         store.loadLastSession.mockResolvedValueOnce({
@@ -156,6 +164,7 @@ describe("workspace controller", () => {
 
         await expect(controller.restoreLastSession()).resolves.toBe(true);
         expect(loadAllSettings).not.toHaveBeenCalled();
+        expect(onStaticLoopChange).not.toHaveBeenCalled();
     });
 
     it("supersedes pending session restoration and notifies onSettingsInteraction when user modifies settings", async () => {
