@@ -505,7 +505,9 @@ describe("playback controller", () => {
         // Modal opens during audio activation
         canStart = false;
         resolveStartAudio();
-        await startPromise;
+        await expect(startPromise).rejects.toThrow(
+            "Playback startup was blocked by an open dialog.",
+        );
 
         expect(controller.isStarting()).toBe(false);
         expect(fixture.state.isPlaying).toBe(false);
@@ -554,9 +556,12 @@ describe("playback controller", () => {
         expect(controller.isStarting()).toBe(true);
 
         // Modal opens while recorder capture was being initialized
+        await vi.waitFor(() => expect(slowRecorder.awaitCaptureReady).toHaveBeenCalledOnce());
         canStart = false;
         resolveCaptureReady();
-        await startPromise;
+        await expect(startPromise).rejects.toThrow(
+            "Playback startup was blocked by an open dialog.",
+        );
 
         expect(controller.isStarting()).toBe(false);
         expect(fixture.state.isPlaying).toBe(false);

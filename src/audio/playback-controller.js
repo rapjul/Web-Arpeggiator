@@ -44,7 +44,9 @@ export function createPlaybackController(dependencies) {
         inFlightStartPromise = (async () => {
             if (!state.isAudioContextStarted) prepareForPlayback();
             await startAudio();
-            if (canStartPlayback?.() === false) return;
+            if (canStartPlayback?.() === false) {
+                throw new Error("Playback startup was blocked by an open dialog.");
+            }
             const recorderManager = getRecorderManager();
             if (recorderManager) {
                 if (recorderManager.isStarting) {
@@ -55,7 +57,10 @@ export function createPlaybackController(dependencies) {
                     } catch {
                         // Capture startup failure is handled by recorder; proceed with normal playback start
                     }
-                    if (state.isPlaying || canStartPlayback?.() === false) return;
+                    if (state.isPlaying) return;
+                    if (canStartPlayback?.() === false) {
+                        throw new Error("Playback startup was blocked by an open dialog.");
+                    }
                 }
             }
             createOrUpdatePattern();

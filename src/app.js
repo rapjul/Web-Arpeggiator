@@ -454,6 +454,7 @@ function initializeApp() {
             cancelButton: chordConflictCancelButton,
         },
         canOpenDialog: () =>
+            !getRecorderManager()?.isStarting &&
             !presetWorkflowController?.isImportPending?.() &&
             !presetWorkflowController?.isBrowserPresetLoadPending?.() &&
             !onboardingController?.isQuickStartOpen?.() &&
@@ -1157,6 +1158,7 @@ function initializeApp() {
             return true;
         },
         canOpenResetDefaultsDialog: () =>
+            !getRecorderManager()?.isStarting &&
             !presetWorkflowController?.isImportPending?.() &&
             !presetWorkflowController?.isBrowserPresetLoadPending?.() &&
             !onboardingController?.isQuickStartOpen?.() &&

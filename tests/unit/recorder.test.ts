@@ -986,6 +986,51 @@ describe("Recorder Manager Module", () => {
         playback.destroy();
     });
 
+    /** Verifies a dialog blocking transport startup also terminates the pending recording. */
+    it("stops capture when a modal blocks automatic playback", async () => {
+        const state = { ...mockState, isPlaying: false };
+        const manager = createRecorderManager({
+            audio: mockAudio,
+            dom: mockDom,
+            state,
+            actions: mockActions,
+        });
+        const transport = { start: vi.fn(), stop: vi.fn() };
+        const playback = createPlaybackController({
+            dom: { playStopButton: document.createElement("button") },
+            state,
+            getTone: () => ({
+                getContext: () => ({ state: "running", rawContext: null }),
+                getTransport: () => transport,
+            }),
+            getPattern: () => ({ start: vi.fn(), stop: vi.fn() }),
+            getRecorderManager: () => manager,
+            getVisualizer: () => undefined,
+            startAudio: vi.fn(async () => {}),
+            prepareForPlayback: vi.fn(),
+            createOrUpdatePattern: vi.fn(),
+            clearNoteStep: vi.fn(),
+            canStartPlayback: () => false,
+        });
+        mockActions.startPlayback = vi.fn(() => playback.start());
+        try {
+            await expect(manager.toggleRecording()).rejects.toThrow(
+                "Playback startup was blocked by an open dialog.",
+            );
+            expect(transport.start).not.toHaveBeenCalled();
+            expect(manager.isRecording).toBe(false);
+            expect(recorderLifecycle).toContain("recording-stop");
+            expect(mockActions.startUiLoop).not.toHaveBeenCalled();
+            expect(mockActions.showToast).toHaveBeenCalledWith(
+                "Playback failed to start.",
+                "error",
+            );
+        } finally {
+            playback.destroy();
+            await manager.destroy();
+        }
+    });
+
     it("shares one rejected capture stop across concurrent cancellation callers", async () => {
         let resolveCaptureStart: (() => void) | undefined;
         let resolveCaptureStop: (() => void) | undefined;
