@@ -5,8 +5,11 @@ import { createPresetWorkflowController } from "@ui/preset-workflow-controller.j
 
 const controllers: Array<ReturnType<typeof createPresetWorkflowController>> = [];
 
+/** Overrides for the preset workflow test fixture. */
 interface CreateFixtureOptions {
     confirm?: (message: string) => boolean;
+    /** Creates a reader for each file import when provided. */
+    fileReaderFactory?: () => FileReader;
     getPresetStore?: () => unknown;
     isAnotherModalOpen?: () => boolean;
     navigatorRef?: { clipboard?: { writeText: (value: string) => Promise<void> } };
@@ -116,7 +119,7 @@ function createFixture(options: CreateFixtureOptions = {}) {
         },
         windowRef,
         navigatorRef: options.navigatorRef ?? { clipboard },
-        fileReaderFactory: () => reader,
+        fileReaderFactory: options.fileReaderFactory ?? (() => reader),
         confirm: options.confirm ?? (() => true),
         factoryPresets: FACTORY_PRESETS,
         getPresetStore: () => store as ReturnType<typeof defaultStore.get>,
@@ -600,6 +603,28 @@ describe("preset workflow controller", () => {
         expect(fixture.showToast).toHaveBeenCalledWith("Failed to load preset.", "error");
     });
 
+    it.each(["load", "error", "abort"])(
+        "keeps a second file import pending after the first reader emits %s",
+        (firstEvent: string) => {
+            const firstReader = new FileReader();
+            const secondReader = new FileReader();
+            vi.spyOn(firstReader, "readAsText").mockImplementation(() => {});
+            vi.spyOn(secondReader, "readAsText").mockImplementation(() => {});
+            const fileReaderFactory = vi.fn(() => secondReader).mockReturnValueOnce(firstReader);
+            const fixture = createFixture({ fileReaderFactory });
+
+            dispatchFileImport(fixture, "{}");
+            dispatchFileImport(fixture, "{}");
+            firstReader.dispatchEvent(new Event(firstEvent));
+            expect(fixture.controller.isImportPending()).toBe(true);
+
+            Object.defineProperty(secondReader, "result", { value: '{"bpm":141}' });
+            secondReader.dispatchEvent(new Event("load"));
+            expect(fixture.applySettingsWithHistory).toHaveBeenCalledWith({ bpm: 141 });
+            expect(fixture.controller.isImportPending()).toBe(false);
+        },
+    );
+
     it("tracks isFuturePresetDialogOpen and respects isAnotherModalOpen on dismiss", () => {
         let otherModalOpen = true;
         const onBeforeOpenFuturePresetDialog = vi.fn(() => {
@@ -678,6 +703,30 @@ describe("preset workflow controller", () => {
         resolveStore?.({ id: "saved-1", name: "Async Preset", settings: { bpm: 140 } });
         await vi.waitFor(() => expect(fixture.controller.isBrowserPresetLoadPending()).toBe(false));
     });
+
+    it.each([false, true])(
+        "keeps overlapping browser loads pending when the first settles (error: %s)",
+        async (firstFails: boolean) => {
+            const first = Promise.withResolvers<unknown>();
+            const second = Promise.withResolvers<unknown>();
+            const get = vi.fn(() => second.promise).mockReturnValueOnce(first.promise);
+            const fixture = createFixture({ getPresetStore: () => ({ get }) });
+            fixture.savedPresetSelect.value = "saved-1";
+
+            fixture.loadSavedPresetButton.click();
+            fixture.loadSavedPresetButton.click();
+            if (firstFails) first.reject(new Error("Read failed."));
+            else first.resolve(null);
+            await vi.waitFor(() => expect(fixture.showToast).toHaveBeenCalled());
+            expect(fixture.controller.isBrowserPresetLoadPending()).toBe(true);
+
+            second.resolve({ id: "saved-1", settings: { bpm: 141 } });
+            await vi.waitFor(() =>
+                expect(fixture.controller.isBrowserPresetLoadPending()).toBe(false),
+            );
+            expect(fixture.applySettingsWithHistory).toHaveBeenCalledWith({ bpm: 141 });
+        },
+    );
 
     it("resets isBrowserPresetLoadPending on destroy", () => {
         const fixture = createFixture();

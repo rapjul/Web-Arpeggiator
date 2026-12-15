@@ -65,8 +65,10 @@ export function createPresetWorkflowController(dependencies) {
     } = dom;
     let listenerController = null;
     let futurePresetDialogController = null;
-    let isFileImportPending = false;
-    let isBrowserPresetLoadPending = false;
+    /** @type {Set<FileReader>} Active preset file readers. */
+    const pendingFileReaders = new Set();
+    /** @type {Set<symbol>} Active browser preset load operations. */
+    const pendingBrowserLoads = new Set();
 
     function sharePresetAsUrl() {
         const params = serializePresetToUrlParams(getAllSettings());
@@ -165,14 +167,25 @@ export function createPresetWorkflowController(dependencies) {
         });
     }
 
+    /**
+     * Reads and applies the selected preset file.
+     *
+     * @param {Event} event - File input change event.
+     */
     function handleFileImport(event) {
         const target = /** @type {HTMLInputElement} */ (event.target);
         const file = target.files ? target.files[0] : null;
         if (!file) return;
         const reader = fileReaderFactory();
-        isFileImportPending = true;
+        pendingFileReaders.add(reader);
+        /** Reports a failed read if this reader still belongs to the controller. */
+        function handleReadFailure() {
+            if (!pendingFileReaders.delete(reader)) return;
+            logger.error?.("Failed to read preset file.");
+            showToast("Failed to load preset.", "error");
+        }
         reader.onload = (loadEvent) => {
-            isFileImportPending = false;
+            if (!pendingFileReaders.delete(reader)) return;
             const fileReaderTarget = /** @type {FileReader} */ (loadEvent.target);
             if (!fileReaderTarget || typeof fileReaderTarget.result !== "string") return;
             try {
@@ -202,15 +215,17 @@ export function createPresetWorkflowController(dependencies) {
                 showToast("Failed to load preset.", "error");
             }
         };
-        reader.onerror = () => {
-            isFileImportPending = false;
-            logger.error?.("Failed to read preset file.");
-            showToast("Failed to load preset.", "error");
-        };
-        reader.readAsText(file);
+        reader.onerror = handleReadFailure;
+        reader.onabort = handleReadFailure;
+        try {
+            reader.readAsText(file);
+        } catch {
+            handleReadFailure();
+        }
         target.value = "";
     }
 
+    /** Loads the selected factory or browser preset. */
     async function handleLoadSavedPreset() {
         const selectedId = savedPresetSelect?.value || "";
         const factoryPreset = factoryPresets.find((preset) => preset.id === selectedId);
@@ -223,10 +238,11 @@ export function createPresetWorkflowController(dependencies) {
         }
 
         const store = getPresetStore();
-        isBrowserPresetLoadPending = true;
+        const operation = Symbol();
+        pendingBrowserLoads.add(operation);
         try {
             const record = selectedId ? await store?.get(selectedId) : await store?.loadLatest();
-            if (isAnotherModalOpen?.()) {
+            if (!pendingBrowserLoads.has(operation) || isAnotherModalOpen?.()) {
                 return;
             }
             if (!record) {
@@ -240,13 +256,16 @@ export function createPresetWorkflowController(dependencies) {
             }
             if (presetNameInput) presetNameInput.value = record.name || record.filename || "";
             await refreshSavedPresetList(record.id);
-            showToast("Loaded saved preset from browser storage.", "success");
+            if (pendingBrowserLoads.has(operation)) {
+                showToast("Loaded saved preset from browser storage.", "success");
+            }
         } catch (error) {
+            if (!pendingBrowserLoads.has(operation)) return;
             logger.error?.("Failed to load saved preset:", error);
             showStorageRecovery();
             showToast("Failed to load saved preset.", "error");
         } finally {
-            isBrowserPresetLoadPending = false;
+            pendingBrowserLoads.delete(operation);
         }
     }
 
@@ -331,9 +350,10 @@ export function createPresetWorkflowController(dependencies) {
         );
     }
 
+    /** Removes listeners and invalidates pending preset operations. */
     function destroy() {
-        isFileImportPending = false;
-        isBrowserPresetLoadPending = false;
+        pendingFileReaders.clear();
+        pendingBrowserLoads.clear();
         listenerController?.abort();
         listenerController = null;
         futurePresetDialogController?.destroy();
@@ -344,8 +364,10 @@ export function createPresetWorkflowController(dependencies) {
         initialize,
         destroy,
         loadPresetFromUrl,
-        isImportPending: () => isFileImportPending,
-        isBrowserPresetLoadPending: () => isBrowserPresetLoadPending,
+        /** Reports whether any preset file reads are pending. */
+        isImportPending: () => pendingFileReaders.size > 0,
+        /** Reports whether any browser preset loads are pending. */
+        isBrowserPresetLoadPending: () => pendingBrowserLoads.size > 0,
         isFuturePresetDialogOpen: () => Boolean(futurePresetDialogController?.isOpen?.()),
     };
 }
