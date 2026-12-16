@@ -625,6 +625,26 @@ describe("preset workflow controller", () => {
         },
     );
 
+    /** Exercises each file reader callback after the controller has been destroyed. */
+    it.each(["load", "error", "abort"])(
+        "ignores a pending file reader's %s event after destroy",
+        (eventType: string) => {
+            const fixture = createFixture();
+            vi.spyOn(fixture.reader, "readAsText").mockImplementation(() => {});
+            const contents = JSON.stringify({ bpm: 141 });
+            dispatchFileImport(fixture, contents);
+            expect(fixture.controller.isImportPending()).toBe(true);
+
+            fixture.controller.destroy();
+            expect(fixture.controller.isImportPending()).toBe(false);
+
+            Object.defineProperty(fixture.reader, "result", { value: contents });
+            fixture.reader.dispatchEvent(new Event(eventType));
+            expect(fixture.applySettingsWithHistory).not.toHaveBeenCalled();
+            expect(fixture.showToast).not.toHaveBeenCalled();
+        },
+    );
+
     it("tracks isFuturePresetDialogOpen and respects isAnotherModalOpen on dismiss", () => {
         let otherModalOpen = true;
         const onBeforeOpenFuturePresetDialog = vi.fn(() => {
@@ -728,11 +748,29 @@ describe("preset workflow controller", () => {
         },
     );
 
-    it("resets isBrowserPresetLoadPending on destroy", () => {
-        const fixture = createFixture();
-        fixture.controller.destroy();
-        expect(fixture.controller.isBrowserPresetLoadPending()).toBe(false);
-    });
+    /** Exercises both browser storage outcomes after the controller has been destroyed. */
+    it.each(["resolve", "reject"] as const)(
+        "ignores a pending browser preset load after destroy when storage emits %s",
+        async (outcome: "resolve" | "reject") => {
+            const load = Promise.withResolvers<{ id: string; settings: { bpm: number } }>();
+            const get = vi.fn(() => load.promise);
+            const fixture = createFixture({ getPresetStore: () => ({ get }) });
+            fixture.savedPresetSelect.value = "saved-1";
+            fixture.loadSavedPresetButton.click();
+            expect(fixture.controller.isBrowserPresetLoadPending()).toBe(true);
+
+            fixture.controller.destroy();
+            expect(fixture.controller.isBrowserPresetLoadPending()).toBe(false);
+
+            if (outcome === "resolve") load.resolve({ id: "saved-1", settings: { bpm: 141 } });
+            else load.reject(new Error("Read failed."));
+            await flushPromises();
+
+            expect(fixture.applySettingsWithHistory).not.toHaveBeenCalled();
+            expect(fixture.showToast).not.toHaveBeenCalled();
+            expect(fixture.showStorageRecovery).not.toHaveBeenCalled();
+        },
+    );
 
     it("discards late browser preset load results if another modal opened while storage was reading", async () => {
         let resolveStore: ((value: unknown) => void) | null = null;
