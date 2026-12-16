@@ -11,8 +11,8 @@ import { mark, STARTUP_MARKS } from "@core/startup-profiler.js";
 /**
  * Creates a playback coordinator around injected runtime accessors.
  *
- * @param {{dom: {playStopButton: HTMLButtonElement|null}, state: PlaybackState, getTone: () => {getContext: () => {state: string, rawContext: EventTarget|null}, getTransport: () => {position?: number|string, start: (time?: number|string, offset?: number|string) => void, stop: () => void}}, getPattern: () => {start: (time?: number|string) => void, stop: () => void}|undefined, getSilenceActiveSynth: () => (() => void)|undefined, getRecorderManager: () => {isRecording: boolean, isStarting?: boolean, awaitCaptureReady?: () => Promise<void>, awaitPendingTransition?: () => Promise<void>, initRecorder: () => Promise<void>}|undefined, getVisualizer: () => {startUiLoop: () => void, stopUiLoop: () => void}|undefined, startAudio: () => Promise<void>, prepareForPlayback: () => void, createOrUpdatePattern: () => void, clearNoteStep: () => void, onPlaybackStart?: () => void, onPlaybackStop?: () => void}} dependencies - Playback dependencies.
- * @returns {{start: () => Promise<void>, stop: () => void, observeAudioContextState: () => void, destroy: () => void}}
+ * @param {{dom: {playStopButton: HTMLButtonElement|null}, state: PlaybackState, getTone: () => {getContext: () => {state: string, rawContext: EventTarget|null}, getTransport: () => {position?: number|string, start: (time?: number|string, offset?: number|string) => void, stop: () => void}}, getPattern: () => {start: (time?: number|string) => void, stop: () => void}|undefined, getSilenceActiveSynth: () => (() => void)|undefined, getRecorderManager: () => {isRecording: boolean, isStarting?: boolean, awaitCaptureReady?: () => Promise<void>, awaitPendingTransition?: () => Promise<void>, initRecorder: () => Promise<void>}|undefined, getVisualizer: () => {startUiLoop: () => void, stopUiLoop: () => void}|undefined, startAudio: () => Promise<void>, prepareForPlayback: () => void, createOrUpdatePattern: () => void, clearNoteStep: () => void, canStartPlayback?: () => boolean, onPlaybackStart?: () => void, onPlaybackStop?: () => void}} dependencies - Playback dependencies.
+ * @returns {{start: () => Promise<void>, stop: () => void, observeAudioContextState: () => void, isStarting: () => boolean, destroy: () => void}}
  */
 export function createPlaybackController(dependencies) {
     const {
@@ -27,6 +27,7 @@ export function createPlaybackController(dependencies) {
         prepareForPlayback,
         createOrUpdatePattern,
         clearNoteStep,
+        canStartPlayback,
         onPlaybackStart,
         onPlaybackStop,
     } = dependencies;
@@ -43,6 +44,9 @@ export function createPlaybackController(dependencies) {
         inFlightStartPromise = (async () => {
             if (!state.isAudioContextStarted) prepareForPlayback();
             await startAudio();
+            if (canStartPlayback?.() === false) {
+                throw new Error("Playback startup was blocked by an open dialog.");
+            }
             const recorderManager = getRecorderManager();
             if (recorderManager) {
                 if (recorderManager.isStarting) {
@@ -54,6 +58,9 @@ export function createPlaybackController(dependencies) {
                         // Capture startup failure is handled by recorder; proceed with normal playback start
                     }
                     if (state.isPlaying) return;
+                    if (canStartPlayback?.() === false) {
+                        throw new Error("Playback startup was blocked by an open dialog.");
+                    }
                 }
             }
             createOrUpdatePattern();
@@ -141,5 +148,11 @@ export function createPlaybackController(dependencies) {
         audioContextStateListener = null;
     }
 
-    return { start, stop, observeAudioContextState, destroy };
+    return {
+        start,
+        stop,
+        observeAudioContextState,
+        isStarting: () => inFlightStartPromise !== null,
+        destroy,
+    };
 }

@@ -5,10 +5,16 @@ import { createPresetWorkflowController } from "@ui/preset-workflow-controller.j
 
 const controllers: Array<ReturnType<typeof createPresetWorkflowController>> = [];
 
+/** Overrides for the preset workflow test fixture. */
 interface CreateFixtureOptions {
     confirm?: (message: string) => boolean;
+    /** Creates a reader for each file import when provided. */
+    fileReaderFactory?: () => FileReader;
     getPresetStore?: () => unknown;
+    isAnotherModalOpen?: () => boolean;
     navigatorRef?: { clipboard?: { writeText: (value: string) => Promise<void> } };
+    onBeforeOpenFuturePresetDialog?: () => void;
+    onUrlPresetRecognized?: () => void;
     search?: string;
 }
 
@@ -34,6 +40,7 @@ function createFixture(options: CreateFixtureOptions = {}) {
     savedOption.value = "saved-1";
     savedPresetSelect.append(factoryOption, savedOption);
     const appMain = document.createElement("main");
+    appMain.id = "app-main";
     const futureOverlay = document.createElement("div");
     futureOverlay.id = "future-preset-overlay";
     futureOverlay.setAttribute("aria-hidden", "true");
@@ -112,7 +119,7 @@ function createFixture(options: CreateFixtureOptions = {}) {
         },
         windowRef,
         navigatorRef: options.navigatorRef ?? { clipboard },
-        fileReaderFactory: () => reader,
+        fileReaderFactory: options.fileReaderFactory ?? (() => reader),
         confirm: options.confirm ?? (() => true),
         factoryPresets: FACTORY_PRESETS,
         getPresetStore: () => store as ReturnType<typeof defaultStore.get>,
@@ -124,12 +131,16 @@ function createFixture(options: CreateFixtureOptions = {}) {
         showStorageRecovery,
         hideStorageRecovery,
         showToast,
+        onUrlPresetRecognized: options.onUrlPresetRecognized,
+        isAnotherModalOpen: options.isAnotherModalOpen,
+        onBeforeOpenFuturePresetDialog: options.onBeforeOpenFuturePresetDialog,
         logger,
     });
     controller.initialize();
     controllers.push(controller);
 
     return {
+        appMain,
         applySettingsWithHistory,
         clearSavedPresetButton,
         clipboard,
@@ -146,6 +157,7 @@ function createFixture(options: CreateFixtureOptions = {}) {
         loadSavedPresetButton,
         logger,
         presetNameInput,
+        reader,
         refreshSavedPresetList,
         savePresetButton,
         savePresetToBrowserButton,
@@ -300,6 +312,33 @@ describe("preset workflow controller", () => {
         const fixture = createFixture({ search: "" });
         fixture.controller.loadPresetFromUrl();
 
+        expect(fixture.applySettingsWithHistory).not.toHaveBeenCalled();
+    });
+
+    it("notifies onUrlPresetRecognized when URL search parameters contain recognized preset keys matching current settings", () => {
+        const onUrlPresetRecognized = vi.fn();
+        const fixture = createFixture({
+            search: "?bpm=120",
+            onUrlPresetRecognized,
+        });
+
+        fixture.controller.loadPresetFromUrl();
+
+        expect(onUrlPresetRecognized).toHaveBeenCalledOnce();
+        // Since bpm=120 matches default settings, no history change is applied
+        expect(fixture.applySettingsWithHistory).not.toHaveBeenCalled();
+    });
+
+    it("does not notify onUrlPresetRecognized when search parameters are empty or contain only unrecognized keys", () => {
+        const onUrlPresetRecognized = vi.fn();
+        const fixture = createFixture({
+            search: "?foo=bar&utm_source=test",
+            onUrlPresetRecognized,
+        });
+
+        fixture.controller.loadPresetFromUrl();
+
+        expect(onUrlPresetRecognized).not.toHaveBeenCalled();
         expect(fixture.applySettingsWithHistory).not.toHaveBeenCalled();
     });
 
@@ -509,5 +548,305 @@ describe("preset workflow controller", () => {
         fixture.sharePresetButton.click();
 
         expect(fixture.clipboard.writeText).not.toHaveBeenCalled();
+    });
+
+    it("tracks isImportPending during file reader execution and resets on finish", () => {
+        const fixture = createFixture();
+        let triggerLoad: (() => void) | null = null;
+        vi.spyOn(fixture.reader, "readAsText").mockImplementation(() => {
+            triggerLoad = () => {
+                Object.defineProperty(fixture.reader, "result", {
+                    configurable: true,
+                    value: JSON.stringify({ bpm: 128 }),
+                });
+                fixture.reader.dispatchEvent(new Event("load"));
+            };
+        });
+
+        expect(fixture.controller.isImportPending()).toBe(false);
+
+        // Initiate file import
+        const file = new File(["{}"], "preset.json", { type: "application/json" });
+        Object.defineProperty(fixture.loadPresetInput, "files", {
+            configurable: true,
+            value: [file],
+        });
+        fixture.loadPresetInput.dispatchEvent(new Event("change", { bubbles: true }));
+
+        // While reader has not resolved, isImportPending is true
+        expect(fixture.controller.isImportPending()).toBe(true);
+
+        // Resolve reader
+        triggerLoad?.();
+        expect(fixture.controller.isImportPending()).toBe(false);
+    });
+
+    it("tracks isImportPending and resets on reader error", () => {
+        const fixture = createFixture();
+        let triggerError: (() => void) | null = null;
+        vi.spyOn(fixture.reader, "readAsText").mockImplementation(() => {
+            triggerError = () => {
+                fixture.reader.dispatchEvent(new Event("error"));
+            };
+        });
+
+        const file = new File(["{}"], "preset.json", { type: "application/json" });
+        Object.defineProperty(fixture.loadPresetInput, "files", {
+            configurable: true,
+            value: [file],
+        });
+        fixture.loadPresetInput.dispatchEvent(new Event("change", { bubbles: true }));
+
+        expect(fixture.controller.isImportPending()).toBe(true);
+        triggerError?.();
+        expect(fixture.controller.isImportPending()).toBe(false);
+        expect(fixture.showToast).toHaveBeenCalledWith("Failed to load preset.", "error");
+    });
+
+    it.each(["load", "error", "abort"])(
+        "keeps a second file import pending after the first reader emits %s",
+        (firstEvent: string) => {
+            const firstReader = new FileReader();
+            const secondReader = new FileReader();
+            vi.spyOn(firstReader, "readAsText").mockImplementation(() => {});
+            vi.spyOn(secondReader, "readAsText").mockImplementation(() => {});
+            const fileReaderFactory = vi.fn(() => secondReader).mockReturnValueOnce(firstReader);
+            const fixture = createFixture({ fileReaderFactory });
+
+            dispatchFileImport(fixture, "{}");
+            dispatchFileImport(fixture, "{}");
+            firstReader.dispatchEvent(new Event(firstEvent));
+            expect(fixture.controller.isImportPending()).toBe(true);
+
+            Object.defineProperty(secondReader, "result", { value: '{"bpm":141}' });
+            secondReader.dispatchEvent(new Event("load"));
+            expect(fixture.applySettingsWithHistory).toHaveBeenCalledWith({ bpm: 141 });
+            expect(fixture.controller.isImportPending()).toBe(false);
+        },
+    );
+
+    /** Exercises each file reader callback after the controller has been destroyed. */
+    it.each(["load", "error", "abort"])(
+        "ignores a pending file reader's %s event after destroy",
+        (eventType: string) => {
+            const fixture = createFixture();
+            vi.spyOn(fixture.reader, "readAsText").mockImplementation(() => {});
+            const contents = JSON.stringify({ bpm: 141 });
+            dispatchFileImport(fixture, contents);
+            expect(fixture.controller.isImportPending()).toBe(true);
+
+            fixture.controller.destroy();
+            expect(fixture.controller.isImportPending()).toBe(false);
+
+            Object.defineProperty(fixture.reader, "result", { value: contents });
+            fixture.reader.dispatchEvent(new Event(eventType));
+            expect(fixture.applySettingsWithHistory).not.toHaveBeenCalled();
+            expect(fixture.showToast).not.toHaveBeenCalled();
+        },
+    );
+
+    it("tracks isFuturePresetDialogOpen and respects isAnotherModalOpen on dismiss", () => {
+        let otherModalOpen = true;
+        const onBeforeOpenFuturePresetDialog = vi.fn(() => {
+            otherModalOpen = false;
+        });
+        const isAnotherModalOpen = vi.fn(() => otherModalOpen);
+        const fixture = createFixture({
+            isAnotherModalOpen,
+            onBeforeOpenFuturePresetDialog,
+        });
+
+        fixture.applySettingsWithHistory.mockReturnValueOnce({
+            error: new UnsupportedSettingsVersionError(2),
+            ok: false,
+        });
+
+        expect(fixture.controller.isFuturePresetDialogOpen()).toBe(false);
+
+        dispatchFileImport(fixture, JSON.stringify({ bpm: 130, settingsVersion: 2 }));
+
+        expect(fixture.controller.isFuturePresetDialogOpen()).toBe(true);
+        expect(onBeforeOpenFuturePresetDialog).toHaveBeenCalled();
+        expect(fixture.appMain.hasAttribute("inert")).toBe(true);
+
+        // Before dismiss, simulate another modal opening in background
+        otherModalOpen = true;
+        // Dismiss dialog via overlay click
+        fixture.futureOverlay.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+
+        expect(fixture.controller.isFuturePresetDialogOpen()).toBe(false);
+        // Because isAnotherModalOpen returned true, inert must NOT be removed from appMain
+        expect(fixture.appMain.hasAttribute("inert")).toBe(true);
+    });
+
+    it("blocks opening future preset dialog if another modal remains open", () => {
+        const isAnotherModalOpen = vi.fn().mockReturnValue(true);
+        const onBeforeOpenFuturePresetDialog = vi.fn();
+        const fixture = createFixture({
+            isAnotherModalOpen,
+            onBeforeOpenFuturePresetDialog,
+        });
+
+        fixture.applySettingsWithHistory.mockReturnValueOnce({
+            error: new UnsupportedSettingsVersionError(2),
+            ok: false,
+        });
+
+        dispatchFileImport(fixture, JSON.stringify({ bpm: 130, settingsVersion: 2 }));
+
+        expect(onBeforeOpenFuturePresetDialog).toHaveBeenCalled();
+        expect(fixture.controller.isFuturePresetDialogOpen()).toBe(false);
+        expect(fixture.futureOverlay.getAttribute("aria-hidden")).toBe("true");
+    });
+
+    it("tracks isBrowserPresetLoadPending while awaiting browser storage and resets on settle", async () => {
+        let resolveStore: ((value: unknown) => void) | null = null;
+        const pendingStore = {
+            save: vi.fn(async () => ({ id: "saved-1" })),
+            get: vi.fn(
+                () =>
+                    new Promise((resolve) => {
+                        resolveStore = resolve;
+                    }),
+            ),
+            loadLatest: vi.fn(async () => null),
+            clear: vi.fn(async () => {}),
+            remove: vi.fn(async () => {}),
+        };
+        const fixture = createFixture({ getPresetStore: () => pendingStore });
+        fixture.savedPresetSelect.value = "saved-1";
+
+        expect(fixture.controller.isBrowserPresetLoadPending()).toBe(false);
+        fixture.loadSavedPresetButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        expect(fixture.controller.isBrowserPresetLoadPending()).toBe(true);
+
+        resolveStore?.({ id: "saved-1", name: "Async Preset", settings: { bpm: 140 } });
+        await vi.waitFor(() => expect(fixture.controller.isBrowserPresetLoadPending()).toBe(false));
+    });
+
+    it.each([false, true])(
+        "keeps overlapping browser loads pending when the first settles (error: %s)",
+        async (firstFails: boolean) => {
+            const first = Promise.withResolvers<unknown>();
+            const second = Promise.withResolvers<unknown>();
+            const get = vi.fn(() => second.promise).mockReturnValueOnce(first.promise);
+            const fixture = createFixture({ getPresetStore: () => ({ get }) });
+            fixture.savedPresetSelect.value = "saved-1";
+
+            fixture.loadSavedPresetButton.click();
+            fixture.loadSavedPresetButton.click();
+            if (firstFails) first.reject(new Error("Read failed."));
+            else first.resolve(null);
+            await vi.waitFor(() => expect(fixture.showToast).toHaveBeenCalled());
+            expect(fixture.controller.isBrowserPresetLoadPending()).toBe(true);
+
+            second.resolve({ id: "saved-1", settings: { bpm: 141 } });
+            await vi.waitFor(() =>
+                expect(fixture.controller.isBrowserPresetLoadPending()).toBe(false),
+            );
+            expect(fixture.applySettingsWithHistory).toHaveBeenCalledWith({ bpm: 141 });
+        },
+    );
+
+    /** Exercises both browser storage outcomes after the controller has been destroyed. */
+    it.each(["resolve", "reject"] as const)(
+        "ignores a pending browser preset load after destroy when storage emits %s",
+        async (outcome: "resolve" | "reject") => {
+            const load = Promise.withResolvers<{ id: string; settings: { bpm: number } }>();
+            const get = vi.fn(() => load.promise);
+            const fixture = createFixture({ getPresetStore: () => ({ get }) });
+            fixture.savedPresetSelect.value = "saved-1";
+            fixture.loadSavedPresetButton.click();
+            expect(fixture.controller.isBrowserPresetLoadPending()).toBe(true);
+
+            fixture.controller.destroy();
+            expect(fixture.controller.isBrowserPresetLoadPending()).toBe(false);
+
+            if (outcome === "resolve") load.resolve({ id: "saved-1", settings: { bpm: 141 } });
+            else load.reject(new Error("Read failed."));
+            await flushPromises();
+
+            expect(fixture.applySettingsWithHistory).not.toHaveBeenCalled();
+            expect(fixture.showToast).not.toHaveBeenCalled();
+            expect(fixture.showStorageRecovery).not.toHaveBeenCalled();
+        },
+    );
+
+    it("discards late browser preset load results if another modal opened while storage was reading", async () => {
+        let resolveStore: ((value: unknown) => void) | null = null;
+        const pendingStore = {
+            save: vi.fn(async () => ({ id: "saved-1" })),
+            get: vi.fn(
+                () =>
+                    new Promise((resolve) => {
+                        resolveStore = resolve;
+                    }),
+            ),
+            loadLatest: vi.fn(async () => null),
+            clear: vi.fn(async () => {}),
+            remove: vi.fn(async () => {}),
+        };
+
+        let modalOpen = false;
+        const fixture = createFixture({
+            getPresetStore: () => pendingStore,
+            isAnotherModalOpen: () => modalOpen,
+        });
+        fixture.savedPresetSelect.value = "saved-1";
+
+        fixture.loadSavedPresetButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        expect(fixture.controller.isBrowserPresetLoadPending()).toBe(true);
+
+        // While storage is reading in flight, another modal opens
+        modalOpen = true;
+
+        // Storage read completes
+        resolveStore?.({ id: "saved-1", name: "Async Preset", settings: { bpm: 140 } });
+        await vi.waitFor(() => expect(fixture.controller.isBrowserPresetLoadPending()).toBe(false));
+
+        // Settings must NOT have been applied
+        expect(fixture.applySettingsWithHistory).not.toHaveBeenCalled();
+        expect(fixture.showToast).not.toHaveBeenCalledWith(
+            "Loaded saved preset from browser storage.",
+            "success",
+        );
+    });
+
+    it("discards late file import results if another modal opened while reader was reading", async () => {
+        let modalOpen = false;
+        const fixture = createFixture({
+            isAnotherModalOpen: () => modalOpen,
+        });
+
+        let triggerLoad: (() => void) | null = null;
+        vi.spyOn(fixture.reader, "readAsText").mockImplementation(() => {
+            triggerLoad = () => {
+                Object.defineProperty(fixture.reader, "result", {
+                    configurable: true,
+                    value: JSON.stringify({ bpm: 155 }),
+                });
+                fixture.reader.dispatchEvent(new Event("load"));
+            };
+        });
+
+        const file = new File(["{}"], "preset.json", { type: "application/json" });
+        Object.defineProperty(fixture.loadPresetInput, "files", {
+            configurable: true,
+            value: [file],
+        });
+        fixture.loadPresetInput.dispatchEvent(new Event("change", { bubbles: true }));
+
+        expect(fixture.controller.isImportPending()).toBe(true);
+
+        // While reader was reading, another modal opened
+        modalOpen = true;
+
+        // FileReader completes
+        triggerLoad?.();
+        expect(fixture.controller.isImportPending()).toBe(false);
+
+        // Settings must NOT have been applied
+        expect(fixture.applySettingsWithHistory).not.toHaveBeenCalled();
+        expect(fixture.showToast).not.toHaveBeenCalledWith("Preset loaded!", "success");
     });
 });

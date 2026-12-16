@@ -10,6 +10,7 @@
 import { downloadBlob } from "@core/audio-utils.js";
 import {
     DEFAULT_SETTINGS,
+    SETTINGS_SCHEMA_VERSION,
     UnsupportedSettingsVersionError,
     mergeSettings,
 } from "@core/settings-contract.js";
@@ -26,8 +27,8 @@ import { createFuturePresetDialogController } from "@ui/future-preset-dialog-con
 /**
  * Creates the preset workflow controller.
  *
- * @param {{dom: {sharePresetButton: HTMLElement, savePresetButton: HTMLElement, savePresetToBrowserButton: HTMLElement|null, loadPresetButton: HTMLElement, loadPresetInput: HTMLInputElement, loadSavedPresetButton: HTMLElement|null, clearSavedPresetButton: HTMLElement|null, deleteSavedPresetButton: HTMLElement|null, presetNameInput: HTMLInputElement|null, savedPresetSelect: HTMLSelectElement|null}, windowRef: {location: {origin: string, pathname: string, search: string}}, navigatorRef: {clipboard?: {writeText: (value: string) => Promise<void>}}, fileReaderFactory: () => FileReader, confirm: (message: string) => boolean, factoryPresets: readonly FactoryPreset[], getPresetStore: () => {save: (settings: Record<string, unknown>, metadata: Record<string, string>) => Promise<{id: string}>, get: (id: string) => Promise<StoredPresetRecord|null>, loadLatest: () => Promise<StoredPresetRecord|null>, clear: () => Promise<void>, remove: (id: string) => Promise<void>}|undefined, getAllSettings: () => Record<string, unknown>, applySettingsWithHistory: (settings: unknown, options?: {allowFutureVersion?: boolean}) => {ok: boolean, error?: unknown}, generateFilename: (isRealtime: boolean) => string, refreshSavedPresetList: (selectedId?: string) => Promise<void>, setActiveSoundStarterCard: (presetId?: string|null) => void, showStorageRecovery: () => void, hideStorageRecovery: () => void, showToast: (message: string, type?: string) => void, logger?: {log?: (...args: unknown[]) => void, warn?: (...args: unknown[]) => void, error?: (...args: unknown[]) => void}}} dependencies - Injected preset workflow behavior.
- * @returns {{initialize: () => void, destroy: () => void, loadPresetFromUrl: () => void}} Preset workflow API.
+ * @param {{dom: {sharePresetButton: HTMLElement, savePresetButton: HTMLElement, savePresetToBrowserButton: HTMLElement|null, loadPresetButton: HTMLElement, loadPresetInput: HTMLInputElement, loadSavedPresetButton: HTMLElement|null, clearSavedPresetButton: HTMLElement|null, deleteSavedPresetButton: HTMLElement|null, presetNameInput: HTMLInputElement|null, savedPresetSelect: HTMLSelectElement|null}, windowRef: {location: {origin: string, pathname: string, search: string}}, navigatorRef: {clipboard?: {writeText: (value: string) => Promise<void>}}, fileReaderFactory: () => FileReader, confirm: (message: string) => boolean, factoryPresets: readonly FactoryPreset[], getPresetStore: () => {save: (settings: Record<string, unknown>, metadata: Record<string, string>) => Promise<{id: string}>, get: (id: string) => Promise<StoredPresetRecord|null>, loadLatest: () => Promise<StoredPresetRecord|null>, clear: () => Promise<void>, remove: (id: string) => Promise<void>}|undefined, getAllSettings: () => Record<string, unknown>, applySettingsWithHistory: (settings: unknown, options?: {allowFutureVersion?: boolean}) => {ok: boolean, error?: unknown}, generateFilename: (isRealtime: boolean) => string, refreshSavedPresetList: (selectedId?: string) => Promise<void>, setActiveSoundStarterCard: (presetId?: string|null) => void, showStorageRecovery: () => void, hideStorageRecovery: () => void, showToast: (message: string, type?: string) => void, onUrlPresetRecognized?: () => void, isAnotherModalOpen?: () => boolean, onBeforeOpenFuturePresetDialog?: () => void, logger?: {log?: (...args: unknown[]) => void, warn?: (...args: unknown[]) => void, error?: (...args: unknown[]) => void}}} dependencies - Injected preset workflow behavior.
+ * @returns {{initialize: () => void, destroy: () => void, loadPresetFromUrl: () => void, isImportPending: () => boolean, isBrowserPresetLoadPending: () => boolean, isFuturePresetDialogOpen: () => boolean}} Preset workflow API.
  */
 export function createPresetWorkflowController(dependencies) {
     const {
@@ -46,6 +47,8 @@ export function createPresetWorkflowController(dependencies) {
         showStorageRecovery,
         hideStorageRecovery,
         showToast,
+        onUrlPresetRecognized,
+        isAnotherModalOpen,
         logger = console,
     } = dependencies;
     const {
@@ -62,6 +65,10 @@ export function createPresetWorkflowController(dependencies) {
     } = dom;
     let listenerController = null;
     let futurePresetDialogController = null;
+    /** @type {Set<FileReader>} Active preset file readers. */
+    const pendingFileReaders = new Set();
+    /** @type {Set<symbol>} Active browser preset load operations. */
+    const pendingBrowserLoads = new Set();
 
     function sharePresetAsUrl() {
         const params = serializePresetToUrlParams(getAllSettings());
@@ -77,10 +84,19 @@ export function createPresetWorkflowController(dependencies) {
             });
     }
 
+    /**
+     * Reconciles preset configuration encoded in the current URL query string,
+     * signaling precedence to prevent late storage restoration from overwriting
+     * identical default values.
+     *
+     * @returns {void}
+     */
     function loadPresetFromUrl() {
         const current = getAllSettings();
         const settings = parsePresetFromUrlParams(windowRef.location.search, current);
-        if (!settings || !hasPresetChanges(settings, current)) return;
+        if (!settings) return;
+        onUrlPresetRecognized?.();
+        if (!hasPresetChanges(settings, current)) return;
         applySettingsWithHistory(settings);
         showToast("Preset loaded from URL link!", "success");
     }
@@ -139,6 +155,8 @@ export function createPresetWorkflowController(dependencies) {
     function createFuturePresetDialog() {
         return createFuturePresetDialogController({
             getReturnFocus: () => loadPresetButton,
+            isAnotherModalOpen: dependencies.isAnotherModalOpen,
+            onBeforeOpen: dependencies.onBeforeOpenFuturePresetDialog,
             onConfirm: (settings, fileName) => {
                 const result = applySettingsWithHistory(settings, { allowFutureVersion: true });
                 if (result.ok) {
@@ -149,16 +167,37 @@ export function createPresetWorkflowController(dependencies) {
         });
     }
 
+    /**
+     * Reads and applies the selected preset file.
+     *
+     * @param {Event} event - File input change event.
+     */
     function handleFileImport(event) {
         const target = /** @type {HTMLInputElement} */ (event.target);
         const file = target.files ? target.files[0] : null;
         if (!file) return;
         const reader = fileReaderFactory();
+        pendingFileReaders.add(reader);
+        /** Reports a failed read if this reader still belongs to the controller. */
+        function handleReadFailure() {
+            if (!pendingFileReaders.delete(reader)) return;
+            logger.error?.("Failed to read preset file.");
+            showToast("Failed to load preset.", "error");
+        }
         reader.onload = (loadEvent) => {
+            if (!pendingFileReaders.delete(reader)) return;
             const fileReaderTarget = /** @type {FileReader} */ (loadEvent.target);
             if (!fileReaderTarget || typeof fileReaderTarget.result !== "string") return;
             try {
                 const settings = JSON.parse(fileReaderTarget.result);
+                const isFutureVersion = Boolean(
+                    settings &&
+                        typeof settings === "object" &&
+                        typeof settings.settingsVersion === "number" &&
+                        Number.isInteger(settings.settingsVersion) &&
+                        settings.settingsVersion > SETTINGS_SCHEMA_VERSION,
+                );
+                if (!isFutureVersion && isAnotherModalOpen?.()) return;
                 const result = applySettingsWithHistory(settings);
                 if (result.ok) {
                     void saveImportedPreset(getAllSettings(), file);
@@ -176,10 +215,17 @@ export function createPresetWorkflowController(dependencies) {
                 showToast("Failed to load preset.", "error");
             }
         };
-        reader.readAsText(file);
+        reader.onerror = handleReadFailure;
+        reader.onabort = handleReadFailure;
+        try {
+            reader.readAsText(file);
+        } catch {
+            handleReadFailure();
+        }
         target.value = "";
     }
 
+    /** Loads the selected factory or browser preset. */
     async function handleLoadSavedPreset() {
         const selectedId = savedPresetSelect?.value || "";
         const factoryPreset = factoryPresets.find((preset) => preset.id === selectedId);
@@ -192,8 +238,13 @@ export function createPresetWorkflowController(dependencies) {
         }
 
         const store = getPresetStore();
+        const operation = Symbol();
+        pendingBrowserLoads.add(operation);
         try {
             const record = selectedId ? await store?.get(selectedId) : await store?.loadLatest();
+            if (!pendingBrowserLoads.has(operation) || isAnotherModalOpen?.()) {
+                return;
+            }
             if (!record) {
                 showToast("No saved preset found yet.", "info");
                 return;
@@ -205,11 +256,16 @@ export function createPresetWorkflowController(dependencies) {
             }
             if (presetNameInput) presetNameInput.value = record.name || record.filename || "";
             await refreshSavedPresetList(record.id);
-            showToast("Loaded saved preset from browser storage.", "success");
+            if (pendingBrowserLoads.has(operation)) {
+                showToast("Loaded saved preset from browser storage.", "success");
+            }
         } catch (error) {
+            if (!pendingBrowserLoads.has(operation)) return;
             logger.error?.("Failed to load saved preset:", error);
             showStorageRecovery();
             showToast("Failed to load saved preset.", "error");
+        } finally {
+            pendingBrowserLoads.delete(operation);
         }
     }
 
@@ -294,12 +350,24 @@ export function createPresetWorkflowController(dependencies) {
         );
     }
 
+    /** Removes listeners and invalidates pending preset operations. */
     function destroy() {
+        pendingFileReaders.clear();
+        pendingBrowserLoads.clear();
         listenerController?.abort();
         listenerController = null;
         futurePresetDialogController?.destroy();
         futurePresetDialogController = null;
     }
 
-    return { initialize, destroy, loadPresetFromUrl };
+    return {
+        initialize,
+        destroy,
+        loadPresetFromUrl,
+        /** Reports whether any preset file reads are pending. */
+        isImportPending: () => pendingFileReaders.size > 0,
+        /** Reports whether any browser preset loads are pending. */
+        isBrowserPresetLoadPending: () => pendingBrowserLoads.size > 0,
+        isFuturePresetDialogOpen: () => Boolean(futurePresetDialogController?.isOpen?.()),
+    };
 }
